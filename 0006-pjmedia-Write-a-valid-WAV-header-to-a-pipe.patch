@@ -1,0 +1,79 @@
+From 4560eb631286e272f675378c8837be65f876e046 Mon Sep 17 00:00:00 2001
+From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
+Date: Mon, 30 Nov 2026 13:18:33 +0200
+Subject: [PATCH 6/7] pjmedia: Write a valid WAV header to a pipe
+
+The writer fills in the header lengths on close by seeking back, which
+fails on a pipe and left them at 0, so readers such as sox saw no audio.
+Write 0xFFFFFFFF (unknown length, read to end) instead, and keep it
+when the file cannot be seeked.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pjmedia/src/pjmedia/wav_writer.c | 17 +++++++++--------
+ 1 file changed, 9 insertions(+), 8 deletions(-)
+
+diff --git a/pjmedia/src/pjmedia/wav_writer.c b/pjmedia/src/pjmedia/wav_writer.c
+index fefc2baf5..aae987fa5 100644
+--- a/pjmedia/src/pjmedia/wav_writer.c
++++ b/pjmedia/src/pjmedia/wav_writer.c
+@@ -1,5 +1,5 @@
+ /* 
+- * Copyright (C) 2008-2011 Teluu Inc. (http://www.teluu.com)
++ * Copyright (C) 2008-2026 Teluu Inc. (http://www.teluu.com)
+  * Copyright (C) 2003-2008 Benny Prijono <benny@prijono.org>
+  *
+  * This program is free software; you can redistribute it and/or modify
+@@ -30,6 +30,7 @@
+ 
+ #define THIS_FILE           "wav_writer.c"
+ #define SIGNATURE           PJMEDIA_SIG_PORT_WAV_WRITER
++#define UNKNOWN_LEN         0xFFFFFFFF
+ 
+ 
+ struct file_port
+@@ -133,7 +134,8 @@ PJ_DEF(pj_status_t) pjmedia_wav_writer_port_create(  pj_pool_t *pool_,
+     /* Initialize WAVE header */
+     pj_bzero(&wave_hdr, sizeof(pjmedia_wave_hdr));
+     wave_hdr.riff_hdr.riff = PJMEDIA_RIFF_TAG;
+-    wave_hdr.riff_hdr.file_len = 0; /* will be filled later */
++    /* Lengths are unknown until closed, and stay so on a pipe */
++    wave_hdr.riff_hdr.file_len = UNKNOWN_LEN;
+     wave_hdr.riff_hdr.wave = PJMEDIA_WAVE_TAG;
+ 
+     wave_hdr.fmt_hdr.fmt = PJMEDIA_FMT_TAG;
+@@ -149,7 +151,7 @@ PJ_DEF(pj_status_t) pjmedia_wav_writer_port_create(  pj_pool_t *pool_,
+                                        (fport->bytes_per_sample * 8);
+ 
+     wave_hdr.data_hdr.data = PJMEDIA_DATA_TAG;
+-    wave_hdr.data_hdr.len = 0;      /* will be filled later */
++    wave_hdr.data_hdr.len = UNKNOWN_LEN;
+ 
+ 
+     /* Convert WAVE header from host byte order to little endian
+@@ -161,7 +163,7 @@ PJ_DEF(pj_status_t) pjmedia_wav_writer_port_create(  pj_pool_t *pool_,
+     /* Write WAVE header */
+     if (fport->fmt_tag != PJMEDIA_WAVE_FMT_TAG_PCM) {
+         pjmedia_wave_subchunk fact_chunk;
+-        pj_uint32_t tmp = 0;
++        pj_uint32_t tmp = UNKNOWN_LEN;
+ 
+         fact_chunk.id = PJMEDIA_FACT_TAG;
+         fact_chunk.len = 4;
+@@ -495,10 +497,9 @@ static pj_status_t file_on_destroy(pjmedia_port *this_port)
+     if (fport->writepos != fport->buf) 
+         flush_buffer(fport);
+ 
+-    /* Get file size. */
+-    status = pj_file_getpos(fport->fd, &file_size);
+-    if (status != PJ_SUCCESS) {
+-        pj_file_close(fport->fd);
++    /* Get file size, or keep the unknown lengths when not seekable */
++    if (pj_file_getpos(fport->fd, &file_size) != PJ_SUCCESS) {
++        status = pj_file_close(fport->fd);
+         goto on_return;
+     }
+ 
+-- 
+2.53.0
+

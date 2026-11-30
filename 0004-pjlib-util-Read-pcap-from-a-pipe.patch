@@ -1,0 +1,144 @@
+From fe0a6a358fe8b4379abdceaad261d5f9d87e15af Mon Sep 17 00:00:00 2001
+From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
+Date: Mon, 30 Nov 2026 12:29:18 +0200
+Subject: [PATCH 4/7] pjlib-util: Read pcap from a pipe
+
+Skipping an unwanted packet seeked, which fails with ESPIPE on a pipe,
+so pcaputil could not read a capture from stdin. Read the skipped
+bytes instead, and accept - as pcaputil INPUT for stdin.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ pjlib-util/src/pjlib-util/pcap.c  | 19 ++++++++++++-----
+ pjsip-apps/src/samples/pcaputil.c |  6 ++++--
+ tests/pcaputil/pcaputil_test.py   | 35 ++++++++++++++++++++++++-------
+ 3 files changed, 46 insertions(+), 14 deletions(-)
+
+diff --git a/pjlib-util/src/pjlib-util/pcap.c b/pjlib-util/src/pjlib-util/pcap.c
+index 53805e6de..ca68c323f 100644
+--- a/pjlib-util/src/pjlib-util/pcap.c
++++ b/pjlib-util/src/pjlib-util/pcap.c
+@@ -1,5 +1,5 @@
+ /* 
+- * Copyright (C) 2008-2011 Teluu Inc. (http://www.teluu.com)
++ * Copyright (C) 2008-2026 Teluu Inc. (http://www.teluu.com)
+  * Copyright (C) 2003-2008 Benny Prijono <benny@prijono.org>
+  *
+  * This program is free software; you can redistribute it and/or modify
+@@ -21,6 +21,7 @@
+ #include <pj/errno.h>
+ #include <pj/file_io.h>
+ #include <pj/log.h>
++#include <pj/math.h>
+ #include <pj/pool.h>
+ #include <pj/sock.h>
+ #include <pj/string.h>
+@@ -186,12 +187,20 @@ static pj_status_t read_file(pj_pcap_file *file,
+     return PJ_SUCCESS;
+ }
+ 
++/* Read rather than seek, so that pipes can be read too */
+ static pj_status_t skip(pj_oshandle_t fd, pj_off_t bytes)
+ {
+-    pj_status_t status;
+-    status = pj_file_setpos(fd, bytes, PJ_SEEK_CUR);
+-    if (status != PJ_SUCCESS)
+-        return status; 
++    char buf[1024];
++
++    while (bytes > 0) {
++        pj_ssize_t sz = (pj_ssize_t)PJ_MIN(bytes, (pj_off_t)sizeof(buf));
++        pj_status_t status = pj_file_read(fd, buf, &sz);
++        if (status != PJ_SUCCESS)
++            return status;
++        if (sz == 0)
++            return PJ_EEOF;
++        bytes -= sz;
++    }
+     return PJ_SUCCESS;
+ }
+ 
+diff --git a/pjsip-apps/src/samples/pcaputil.c b/pjsip-apps/src/samples/pcaputil.c
+index 8faeaf4f2..fd1707870 100644
+--- a/pjsip-apps/src/samples/pcaputil.c
++++ b/pjsip-apps/src/samples/pcaputil.c
+@@ -41,7 +41,8 @@ static const char *USAGE =
+ "  Convert captured RTP packets in PCAP file to WAV/AVI file or play it\n"
+ "  to audio device.\n"
+ "\n"
+-"  INPUT  is the PCAP file name/path.\n"
++"  INPUT  is the PCAP file name/path, or a pipe such as /dev/stdin, or\n"
++"         \"-\" for stdin.\n"
+ "  OUTPUT is the WAV/AVI file name/path to store the output, or set to \"-\",\n"
+ "         to play the output to audio device. The program will decode\n"
+ "         the RTP contents using codec that is available in PJMEDIA,\n"
+@@ -1023,7 +1024,8 @@ int main(int argc, char *argv[])
+         return 1;
+     }
+ 
+-    input = pj_str(argv[pj_optind]);
++    input = pj_str(pj_ansi_strcmp(argv[pj_optind], "-") ? argv[pj_optind] :
++                   "/dev/stdin");
+     args.wav_filename = pj_str(argv[pj_optind+1]);
+ 
+     T( pj_init() );
+diff --git a/tests/pcaputil/pcaputil_test.py b/tests/pcaputil/pcaputil_test.py
+index 0423027b8..1016bfb96 100755
+--- a/tests/pcaputil/pcaputil_test.py
++++ b/tests/pcaputil/pcaputil_test.py
+@@ -43,17 +43,22 @@ def frame_id(samples):
+ def write_pcap(path, pkts, pt=8, payload_of=None):
+     """pkts: list of (arrival_sec, ssrc, seq, ts, marker, fid[, nfid]).
+     A packet carries nfid (default 1) consecutive 20 ms frames, or
+-    payload_of(fid) if given."""
++    payload_of(fid) if given. fid None makes a non-UDP packet."""
+     with open(path, 'wb') as f:
+         f.write(struct.pack('<IHHiIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1))
+         for t, ssrc, seq, ts, m, fid, *n in sorted(pkts, key=lambda p: p[0]):
+-            rtp = struct.pack('>BBHII', 0x80, (m << 7) | pt, seq & 0xffff,
+-                              ts & 0xffffffff, ssrc) + \
+-                  (payload_of(fid) if payload_of else
+-                   b''.join(payload(fid + k) for k in range(n[0] if n else 1)))
+-            udp = struct.pack('>HHHH', 4000, 4002, 8 + len(rtp), 0) + rtp
++            if fid is None:
++                proto, udp = 1, b'\0' * 500
++            else:
++                rtp = struct.pack('>BBHII', 0x80, (m << 7) | pt,
++                                  seq & 0xffff, ts & 0xffffffff, ssrc) + \
++                      (payload_of(fid) if payload_of else
++                       b''.join(payload(fid + k)
++                                for k in range(n[0] if n else 1)))
++                proto, udp = 17, struct.pack('>HHHH', 4000, 4002,
++                                             8 + len(rtp), 0) + rtp
+             ip = struct.pack('>BBHHHBBH4s4s', 0x45, 0, 20 + len(udp), 0, 0,
+-                             64, 17, 0, b'\x0a\0\0\x01', b'\x0a\0\0\x02')
++                             64, proto, 0, b'\x0a\0\0\x01', b'\x0a\0\0\x02')
+             pkt = b'\0' * 12 + b'\x08\x00' + ip + udp
+             us = int(round(t * 1e6)) + 1700000000 * 1000000
+             f.write(struct.pack('<IIII', us // 1000000, us % 1000000,
+@@ -426,6 +431,22 @@ def ck_no_rtp(tool, tmp):
+         else 'FAIL: exit %d' % r.returncode
+ 
+ 
++def ck_stdin(tool, tmp):
++    """A pipe reads like the file, also past skipped packets."""
++    pcap = os.path.join(tmp, 'stdin.pcap')
++    wav = [os.path.join(tmp, 'stdin%d.wav' % i) for i in range(2)]
++    write_pcap(pcap, stream(100) + [[1.001 + i * PTIME, 0, 0, 0, 0, None]
++                                    for i in range(5, 100, 10)])
++    subprocess.run([tool, pcap, wav[0]], check=True, capture_output=True)
++    with open(pcap, 'rb') as f:
++        r = subprocess.run([tool, '-', wav[1]], input=f.read(),
++                           capture_output=True)
++    if r.returncode:
++        return 'FAIL: exit %d' % r.returncode
++    same = open(wav[0], 'rb').read() == open(wav[1], 'rb').read()
++    return 'ok' if same else 'FAIL: output differs from file input'
++
++
+ CHECKS = {k[3:]: v for k, v in globals().items() if k.startswith('ck_')}
+ 
+ 
+-- 
+2.53.0
+

@@ -1,7 +1,7 @@
-From 721ad84b9c10c9ee314116251d45b0b0752308a4 Mon Sep 17 00:00:00 2001
+From 839f3d4ceb420067a42316fb1cfe6faf1a2a6be5 Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
 Date: Sat, 14 Feb 2026 22:53:17 +0200
-Subject: [PATCH 1/3] pcaputil: Rename ts_gap -> ts_gap_samples and pkt0 -> pkt
+Subject: [PATCH 1/7] pcaputil: Rename ts_gap -> ts_gap_samples and pkt0 -> pkt
 
 Makes the units clearer, and prepares pcap2wav for a single packet
 variable.

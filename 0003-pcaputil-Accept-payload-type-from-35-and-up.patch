@@ -1,7 +1,7 @@
-From 6699db599223c180322465d8ac017519bf93d25b Mon Sep 17 00:00:00 2001
+From 77895473cf432304c827e846acc00b03538688d6 Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
 Date: Wed, 11 Dec 2024 14:18:14 +0200
-Subject: [PATCH 3/3] pcaputil: Accept payload type from 35 and up
+Subject: [PATCH 3/7] pcaputil: Accept payload type from 35 and up
 
 ---
  pjsip-apps/src/samples/pcaputil.c | 2 +-
