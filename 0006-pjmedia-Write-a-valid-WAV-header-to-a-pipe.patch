@@ -1,4 +1,4 @@
-From 4560eb631286e272f675378c8837be65f876e046 Mon Sep 17 00:00:00 2001
+From e39d3ec404cc308388e056f7ca203c7eebe84d44 Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
 Date: Mon, 30 Nov 2026 13:18:33 +0200
 Subject: [PATCH 6/7] pjmedia: Write a valid WAV header to a pipe

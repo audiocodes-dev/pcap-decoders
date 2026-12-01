@@ -1,4 +1,4 @@
-From fe0a6a358fe8b4379abdceaad261d5f9d87e15af Mon Sep 17 00:00:00 2001
+From c395f9eecbad0ce83752baaa6fcf1e433c91d05c Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
 Date: Mon, 30 Nov 2026 12:29:18 +0200
 Subject: [PATCH 4/7] pjlib-util: Read pcap from a pipe
@@ -59,10 +59,10 @@ index 53805e6de..ca68c323f 100644
  }
  
 diff --git a/pjsip-apps/src/samples/pcaputil.c b/pjsip-apps/src/samples/pcaputil.c
-index 8faeaf4f2..fd1707870 100644
+index 71dfd1c5e..454b2b84a 100644
 --- a/pjsip-apps/src/samples/pcaputil.c
 +++ b/pjsip-apps/src/samples/pcaputil.c
-@@ -41,7 +41,8 @@ static const char *USAGE =
+@@ -43,7 +43,8 @@ static const char *USAGE =
  "  Convert captured RTP packets in PCAP file to WAV/AVI file or play it\n"
  "  to audio device.\n"
  "\n"
@@ -72,7 +72,7 @@ index 8faeaf4f2..fd1707870 100644
  "  OUTPUT is the WAV/AVI file name/path to store the output, or set to \"-\",\n"
  "         to play the output to audio device. The program will decode\n"
  "         the RTP contents using codec that is available in PJMEDIA,\n"
-@@ -1023,7 +1024,8 @@ int main(int argc, char *argv[])
+@@ -1033,7 +1034,8 @@ int main(int argc, char *argv[])
          return 1;
      }
  
@@ -83,7 +83,7 @@ index 8faeaf4f2..fd1707870 100644
  
      T( pj_init() );
 diff --git a/tests/pcaputil/pcaputil_test.py b/tests/pcaputil/pcaputil_test.py
-index 0423027b8..1016bfb96 100755
+index 66e284360..e89de1538 100755
 --- a/tests/pcaputil/pcaputil_test.py
 +++ b/tests/pcaputil/pcaputil_test.py
 @@ -43,17 +43,22 @@ def frame_id(samples):
@@ -116,7 +116,7 @@ index 0423027b8..1016bfb96 100755
              pkt = b'\0' * 12 + b'\x08\x00' + ip + udp
              us = int(round(t * 1e6)) + 1700000000 * 1000000
              f.write(struct.pack('<IIII', us // 1000000, us % 1000000,
-@@ -426,6 +431,22 @@ def ck_no_rtp(tool, tmp):
+@@ -441,6 +446,22 @@ def ck_no_rtp(tool, tmp):
          else 'FAIL: exit %d' % r.returncode
  
  

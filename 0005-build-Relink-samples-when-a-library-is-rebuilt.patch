@@ -1,4 +1,4 @@
-From 9cfc866906a91e8f0d43412e8784bc535da8ea38 Mon Sep 17 00:00:00 2001
+From 609d9a3d4728f2d14dc16e53d1897967c81f2c3f Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
 Date: Mon, 30 Nov 2026 12:55:24 +0200
 Subject: [PATCH 5/7] build: Relink samples when a library is rebuilt

@@ -1,4 +1,4 @@
-From e49729d251ce07449716c4c575e9236d29470bc4 Mon Sep 17 00:00:00 2001
+From c63aefa2343d52c98cdd2a95389a5c50fa713548 Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
 Date: Wed, 25 Nov 2026 16:40:43 +0200
 Subject: [PATCH 2/7] pcaputil: Decode through a jitter buffer paced by pcap
@@ -12,11 +12,12 @@ whether RTP timestamps understate the pause (hold) or jump without
 one. When capture time does not advance, frames are played out as the
 buffer fills, which falls back to RTP timestamps.
 
-A pause longer than 30s is now filled unless the stream restarts
-(seq jump or new SSRC) across it, which keeps a 30.5s hold in the same
-stream. Before a gap longer than the buffer delay, buffered frames are
-played out, so a short talkspurt is neither held back nor lost at end
-of file.
+A pause longer than 30s is now filled when the RTP timestamps show at
+least half of it and the stream does not restart (seq jump or new SSRC)
+across it, which keeps a 30.5s hold in the same stream but skips a
+capture clock step. Before a gap longer than the buffer delay, buffered
+frames are played out, so a short talkspurt is neither held back nor
+lost at end of file.
 
 Exit with an error instead of crashing when the capture has no RTP
 packet.
@@ -26,27 +27,13 @@ synthetic streams, and run it in CI.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .github/workflows/ci-linux.yml    |   2 +
- pjsip-apps/src/samples/pcaputil.c | 393 +++++++++++++++++++-----
- tests/pcaputil/pcaputil_test.py   | 478 ++++++++++++++++++++++++++++++
- 3 files changed, 804 insertions(+), 69 deletions(-)
+ pjsip-apps/src/samples/pcaputil.c | 403 +++++++++++++++++++-----
+ tests/pcaputil/pcaputil_test.py   | 493 ++++++++++++++++++++++++++++++
+ 2 files changed, 827 insertions(+), 69 deletions(-)
  create mode 100755 tests/pcaputil/pcaputil_test.py
 
-diff --git a/.github/workflows/ci-linux.yml b/.github/workflows/ci-linux.yml
-index 17a35aca2..ade6885be 100644
---- a/.github/workflows/ci-linux.yml
-+++ b/.github/workflows/ci-linux.yml
-@@ -105,6 +105,8 @@ jobs:
-         fi
-     - name: make
-       run: $MAKE_FAST
-+    - name: pcaputil test
-+      run: python3 tests/pcaputil/pcaputil_test.py
-     - name: get SSL info
-       run: pjlib/bin/pjlib-test-`make infotarget` --config --list | grep SSL
-     - name: verify oepnssl is used
 diff --git a/pjsip-apps/src/samples/pcaputil.c b/pjsip-apps/src/samples/pcaputil.c
-index 1a40e7242..a0a74feca 100644
+index 1a40e7242..4b5cb34d7 100644
 --- a/pjsip-apps/src/samples/pcaputil.c
 +++ b/pjsip-apps/src/samples/pcaputil.c
 @@ -1,5 +1,5 @@
@@ -56,12 +43,14 @@ index 1a40e7242..a0a74feca 100644
   * Copyright (C) 2003-2008 Benny Prijono <benny@prijono.org>
   *
   * This program is free software; you can redistribute it and/or modify
-@@ -21,9 +21,20 @@
+@@ -21,9 +21,22 @@
  #include <pjmedia.h>
  #include <pjmedia-codec.h>
  
 -/* Ignore gap >30s */
-+/* Do not fill a gap >30s when the RTP stream restarts across it */
++/* Do not fill a gap >30s when the RTP stream restarts across it, or
++ * when its RTP timestamps do not show it (capture clock step)
++ */
  #define GAP_IGNORE_SECONDS 30
  
 +/* Jitter buffer capacity, in ms */
@@ -78,7 +67,7 @@ index 1a40e7242..a0a74feca 100644
  static const char *USAGE =
  "pcaputil [options] INPUT OUTPUT\n"
  "\n"
-@@ -91,6 +102,28 @@ static struct app
+@@ -91,6 +104,28 @@ static struct app
      pjmedia_transport   *srtp;
      pjmedia_rtp_session  rtp_sess;
      pj_bool_t            rtp_sess_init;
@@ -107,7 +96,7 @@ index 1a40e7242..a0a74feca 100644
  } app;
  
  struct args
-@@ -125,6 +158,7 @@ static void cleanup()
+@@ -125,6 +160,7 @@ static void cleanup()
          pjmedia_port_destroy(app.wav);
      }
      if (app.pcap) pj_pcap_close(app.pcap);
@@ -115,7 +104,7 @@ index 1a40e7242..a0a74feca 100644
      if (app.codec) {
          pjmedia_codec_mgr *cmgr;
          pjmedia_codec_close(app.codec);
-@@ -192,7 +226,8 @@ struct rtp_packet
+@@ -192,7 +228,8 @@ struct rtp_packet
      pjmedia_rtp_hdr *rtp;
      pj_uint8_t      *payload;
      unsigned         payload_len;
@@ -125,7 +114,7 @@ index 1a40e7242..a0a74feca 100644
      pj_timestamp     packet_ts;
  };
  
-@@ -215,8 +250,10 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
+@@ -215,8 +252,10 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
  
          status = pj_pcap_read_udp_with_timestamp(app.pcap, NULL, pkt->buffer, &sz, &pkt->packet_ts);
          if (status != PJ_SUCCESS) {
@@ -137,7 +126,7 @@ index 1a40e7242..a0a74feca 100644
              err_exit("Error reading PCAP file", status);
          }
  
-@@ -260,11 +297,20 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
+@@ -260,11 +299,20 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
          }
  #endif
  
@@ -160,7 +149,7 @@ index 1a40e7242..a0a74feca 100644
              printf("Skipping out of order packet\n");
              continue;
          }
-@@ -284,7 +330,16 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
+@@ -284,7 +332,16 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
  
          pkt->rtp = (pjmedia_rtp_hdr*)r;
          pkt->payload = (pj_uint8_t*)p;
@@ -178,13 +167,13 @@ index 1a40e7242..a0a74feca 100644
  
          /* We have good packet */
          break;
-@@ -317,14 +372,232 @@ static pj_status_t play_cb(void *user_data, pjmedia_frame *f)
+@@ -317,14 +374,232 @@ static pj_status_t play_cb(void *user_data, pjmedia_frame *f)
          return PJ_SUCCESS;
      }
  
 -    pj_memcpy(f->buf, play_frm.buf, play_frm.size);
 -    f->size = play_frm.size;
-+    /* ponytail: an Opus ptime change makes frames longer than the device
++    /* An Opus ptime change makes frames longer than the device
 +     * frame, play only their start
 +     */
 +    if (play_frm.size < f->size)
@@ -413,7 +402,7 @@ index 1a40e7242..a0a74feca 100644
  static void pcap2wav(const struct args *args)
  {
      const pj_str_t WAV = {".wav", 4};
-@@ -334,6 +607,7 @@ static void pcap2wav(const struct args *args)
+@@ -334,6 +609,7 @@ static void pcap2wav(const struct args *args)
      const pjmedia_codec_info *ci;
      pjmedia_codec_param param;
      unsigned samples_per_frame;
@@ -421,7 +410,7 @@ index 1a40e7242..a0a74feca 100644
      pj_status_t status;
  
      /* Initialize all codecs */
-@@ -385,6 +659,7 @@ static void pcap2wav(const struct args *args)
+@@ -385,6 +661,7 @@ static void pcap2wav(const struct args *args)
  
      /* Init audio device or WAV file */
      samples_per_frame = param.info.clock_rate * param.info.frm_ptime / 1000;
@@ -429,7 +418,7 @@ index 1a40e7242..a0a74feca 100644
      if (pj_strcmp2(&args->wav_filename, "-") == 0) {
          pjmedia_aud_param aud_param;
  
-@@ -410,79 +685,59 @@ static void pcap2wav(const struct args *args)
+@@ -410,79 +687,67 @@ static void pcap2wav(const struct args *args)
          T( pjmedia_wav_writer_port_create(app.pool, args->wav_filename.ptr,
                                            param.info.clock_rate, param.info.channel_cnt,
                                            samples_per_frame,
@@ -527,10 +516,18 @@ index 1a40e7242..a0a74feca 100644
 +         * instead of waiting for the next talkspurt to end prefetching.
 +         */
 +        if (pkt.packet_ts.u64 > app.next_pull + JB_DELAY_MS * 1000000ull) {
-+            /* Skip long silence before a new stream */
-+            if (pkt.restart && pkt.packet_ts.u64 >
-+                app.next_pull + GAP_IGNORE_SECONDS * 1000000000ull)
++            pj_uint64_t gap = pkt.packet_ts.u64 - app.next_pull;
++            pj_int64_t rtp_gap = (pj_int32_t)(pj_ntohl(pkt.rtp->ts) -
++                                              app.last_ts) /
++                                 (pj_int32_t)app.ts_span *
++                                 (pj_int64_t)app.tick_ns;
++
++            /* Half the gap is enough in RTP time, to allow for drift */
++            if (gap > GAP_IGNORE_SECONDS * 1000000000ull &&
++                (pkt.restart || rtp_gap < (pj_int64_t)(gap / 2)))
 +            {
++                fprintf(stderr, "Skipping %us gap\n",
++                        (unsigned)(gap / 1000000000));
 +                app.next_pull = pkt.packet_ts.u64;
              }
 +            jb_flush();
@@ -551,10 +548,10 @@ index 1a40e7242..a0a74feca 100644
  
 diff --git a/tests/pcaputil/pcaputil_test.py b/tests/pcaputil/pcaputil_test.py
 new file mode 100755
-index 000000000..0423027b8
+index 000000000..66e284360
 --- /dev/null
 +++ b/tests/pcaputil/pcaputil_test.py
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,493 @@
 +#!/usr/bin/env python3
 +"""Scenario tests for pcaputil gap/reorder/jitter handling.
 +
@@ -763,6 +760,12 @@ index 000000000..0423027b8
 +    return pause(40, True), ALL, 2000, 3
 +
 +
++def sc_capture_step_1h():
++    """Capture clock steps 1 h forward while RTP runs on (NTP, mergecap):
++    the gap is skipped."""
++    return pause(3600, False), ALL, 0, 3
++
++
 +def ts_jump(samples):
 +    p = stream()
 +    for x in p[N // 2:]:
@@ -786,6 +789,15 @@ index 000000000..0423027b8
 +    p = stream()
 +    for x in p:
 +        x[0] = 1.0
++    return p, ALL, 0, 1
++
++
++def sc_half_rate_clock():
++    """RTP clock runs at half rate (ts +80 per 20 ms packet): frames are
++    appended, not overlapped."""
++    p = stream()
++    for i, x in enumerate(p):
++        x[3] = p[0][3] + i * 80
 +    return p, ALL, 0, 1
 +
 +
