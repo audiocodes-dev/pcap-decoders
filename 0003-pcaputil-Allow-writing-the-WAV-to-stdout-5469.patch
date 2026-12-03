@@ -1,40 +1,28 @@
-From 3dd07980e982755d05fbb9f8fdd1c3aca03f3796 Mon Sep 17 00:00:00 2001
+From 65846997b94ca4b405cbf30e18f36d0a9d7732a1 Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
-Date: Mon, 30 Nov 2026 13:18:33 +0200
-Subject: [PATCH 7/7] pcaputil: Allow writing the WAV to stdout
+Date: Wed, 2 Dec 2026 11:19:33 +0200
+Subject: [PATCH 3/5] pcaputil: Allow writing the WAV to stdout (#5469)
 
-Accept any OUTPUT name for a WAV, such as /dev/stdout, and send all
-messages and logs to stderr so they do not mix with the audio.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- pjsip-apps/src/samples/pcaputil.c | 45 ++++++++++++++++++-------------
- tests/pcaputil/pcaputil_test.py   | 22 +++++++++++++--
- 2 files changed, 46 insertions(+), 21 deletions(-)
+ pjsip-apps/src/samples/pcaputil.c | 49 +++++++++++++++++++------------
+ tests/pcaputil/pcaputil_test.py   | 33 ++++++++++++++++++---
+ 2 files changed, 60 insertions(+), 22 deletions(-)
 
 diff --git a/pjsip-apps/src/samples/pcaputil.c b/pjsip-apps/src/samples/pcaputil.c
-index 454b2b84a..c5d664d83 100644
+index 4b5cb34d7..0df3353c5 100644
 --- a/pjsip-apps/src/samples/pcaputil.c
 +++ b/pjsip-apps/src/samples/pcaputil.c
-@@ -20,6 +20,7 @@
- #include <pjlib-util.h>
- #include <pjmedia.h>
- #include <pjmedia-codec.h>
-+#include <stdio.h>
- 
- /* Do not fill a gap >30s when the RTP stream restarts across it, or
-  * when its RTP timestamps do not show it (capture clock step)
-@@ -46,7 +47,8 @@ static const char *USAGE =
- "  INPUT  is the PCAP file name/path, or a pipe such as /dev/stdin, or\n"
- "         \"-\" for stdin.\n"
- "  OUTPUT is the WAV/AVI file name/path to store the output, or set to \"-\",\n"
--"         to play the output to audio device. The program will decode\n"
-+"         to play the output to audio device. A WAV can also be written\n"
-+"         to a pipe such as /dev/stdout. The program will decode\n"
+@@ -49,6 +49,8 @@ static const char *USAGE =
  "         the RTP contents using codec that is available in PJMEDIA,\n"
  "         and optionally decrypt the content using the SRTP crypto and\n"
  "         keys below.\n"
-@@ -153,7 +155,7 @@ static void cleanup()
++"         On POSIX, a WAV can also be written to a pipe such as\n"
++"         /dev/stdout.\n"
+ "\n"
+ "Options to filter packets from PCAP file:\n"
+ "(you can always select the relevant packets from Wireshark of course!)\n"
+@@ -152,7 +154,7 @@ static void cleanup()
          if (pos >= 0) {
              unsigned msec;
              msec = (unsigned)pos / 2 * 1000 / PJMEDIA_PIA_SRATE(&app.wav->info);
@@ -43,7 +31,7 @@ index 454b2b84a..c5d664d83 100644
                      msec / 1000 / 60,
                      (msec / 1000) % 60,
                      msec % 1000);
-@@ -204,14 +206,21 @@ static void cleanup()
+@@ -203,14 +205,21 @@ static void cleanup()
      pj_shutdown();
  }
  
@@ -67,7 +55,7 @@ index 454b2b84a..c5d664d83 100644
      }
      cleanup();
      exit(1);
-@@ -269,7 +278,7 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
+@@ -268,7 +277,7 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
          if (status != PJ_SUCCESS) {
              char errmsg[PJ_ERR_MSG_SIZE];
              pj_strerror(status, errmsg, sizeof(errmsg));
@@ -76,7 +64,7 @@ index 454b2b84a..c5d664d83 100644
              continue;
          }
  
-@@ -282,8 +291,8 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
+@@ -281,8 +290,8 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
              if (status != PJ_SUCCESS) {
                  char errmsg[PJ_ERR_MSG_SIZE];
                  pj_strerror(status, errmsg, sizeof(errmsg));
@@ -87,7 +75,7 @@ index 454b2b84a..c5d664d83 100644
                  continue;
              }
              sz = len;
-@@ -294,7 +303,7 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
+@@ -293,7 +302,7 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
              if (status != PJ_SUCCESS) {
                  char errmsg[PJ_ERR_MSG_SIZE];
                  pj_strerror(status, errmsg, sizeof(errmsg));
@@ -96,7 +84,7 @@ index 454b2b84a..c5d664d83 100644
                  continue;
              }
          }
-@@ -305,7 +314,7 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
+@@ -304,7 +313,7 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
              r->ssrc != app.ssrc && pkt->packet_ts.u64 <
              app.ssrc_switch_ts + JB_DELAY_MS * 1000000ull)
          {
@@ -105,7 +93,7 @@ index 454b2b84a..c5d664d83 100644
              continue;
          }
  
-@@ -314,19 +323,19 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
+@@ -313,19 +322,19 @@ static int read_rtp(struct rtp_packet *pkt, pj_bool_t check_pt)
  
          /* Skip out-of-order packet, unless the jitter buffer reorders */
          if (!app.jb && seq_st.diff == 0) {
@@ -128,33 +116,29 @@ index 454b2b84a..c5d664d83 100644
              continue;
          }
  
-@@ -603,7 +612,6 @@ static void jb_put_packet(struct rtp_packet *pkt)
- 
- static void pcap2wav(const struct args *args)
- {
--    const pj_str_t WAV = {".wav", 4};
-     struct rtp_packet pkt;
- 
-     pjmedia_codec_mgr *cmgr;
-@@ -683,7 +691,7 @@ static void pcap2wav(const struct args *args)
+@@ -682,8 +691,10 @@ static void pcap2wav(const struct args *args)
          T( pjmedia_aud_stream_create(&aud_param, NULL, &play_cb,
                                       NULL, &app.aud_strm) );
          T( pjmedia_aud_stream_start(app.aud_strm) );
 -    } else if (pj_stristr(&args->wav_filename, &WAV)) {
-+    } else {
-         /* Open WAV file */
+-        /* Open WAV file */
++    } else if (pj_stristr(&args->wav_filename, &WAV) ||
++               pj_strncmp2(&args->wav_filename, "/dev/", 5) == 0)
++    {
++        /* Open WAV file, or a device such as /dev/stdout */
          T( pjmedia_wav_writer_port_create(app.pool, args->wav_filename.ptr,
                                            param.info.clock_rate, param.info.channel_cnt,
-@@ -691,8 +699,6 @@ static void pcap2wav(const struct args *args)
-                                           param.info.pcm_bits_per_sample, 0,
-                                           MAX_FRAME_SAMPLES * 2 * 4,
-                                           &app.wav) );
--    } else {
--        err_exit("invalid output file", PJ_EINVAL);
-     }
+                                           samples_per_frame,
+@@ -944,6 +955,8 @@ int main(int argc, char *argv[])
+     int option_index;
+     char key_bin[32];
  
-     /* Jitter buffer */
-@@ -968,7 +974,7 @@ int main(int argc, char *argv[])
++    pj_log_set_log_func(&log_stderr);
++
+     pj_bzero(&args, sizeof(args));
+     args.dev_id = PJMEDIA_AUD_DEFAULT_PLAYBACK_DEV;
+ #if PJMEDIA_HAS_OPUS_CODEC
+@@ -967,7 +980,7 @@ int main(int argc, char *argv[])
                  int key_len = sizeof(key_bin);
                  args.srtp_key = pj_str(pj_optarg);
                  if (pj_base64_decode(&args.srtp_key, (pj_uint8_t*)key_bin, &key_len)) {
@@ -163,7 +147,7 @@ index 454b2b84a..c5d664d83 100644
                      return 1;
                  }
                  args.srtp_key.ptr = key_bin;
-@@ -1018,7 +1024,7 @@ int main(int argc, char *argv[])
+@@ -1017,19 +1030,19 @@ int main(int argc, char *argv[])
              break;
  #endif
          default:
@@ -172,28 +156,37 @@ index 454b2b84a..c5d664d83 100644
              return 1;
          }
      }
-@@ -1029,7 +1035,7 @@ int main(int argc, char *argv[])
+ 
+     if (pj_optind != argc - 2) {
+-        puts(USAGE);
++        fputs(USAGE, stderr);
+         return 1;
      }
  
      if (!(args.srtp_crypto.slen) != !(args.srtp_key.slen)) {
 -        puts("Error: both SRTP crypto and key must be specified");
+-        puts(USAGE);
 +        fputs("Error: both SRTP crypto and key must be specified\n", stderr);
-         puts(USAGE);
++        fputs(USAGE, stderr);
          return 1;
      }
-@@ -1038,6 +1044,7 @@ int main(int argc, char *argv[])
-                    "/dev/stdin");
-     args.wav_filename = pj_str(argv[pj_optind+1]);
  
-+    pj_log_set_log_func(&log_stderr);
-     T( pj_init() );
- 
-     pj_caching_pool_init(&app.cp, NULL, 0);
 diff --git a/tests/pcaputil/pcaputil_test.py b/tests/pcaputil/pcaputil_test.py
-index e89de1538..952c23bca 100755
+index c63daf594..421b2e2b0 100755
 --- a/tests/pcaputil/pcaputil_test.py
 +++ b/tests/pcaputil/pcaputil_test.py
-@@ -404,7 +404,7 @@ def run_codec(tool, tmp, name):
+@@ -10,8 +10,8 @@ Usage: tests/pcaputil/pcaputil_test.py [PCAPUTIL] [scenario...]
+ PCAPUTIL defaults to the newest pjsip-apps/bin/samples/<target>/pcaputil
+ (autoconf) or <build>/pjsip-apps/bin/samples/pcaputil (CMake).
+ """
+-import ctypes, ctypes.util, glob, math, os, random, struct, subprocess, \
+-    sys, tempfile, wave
++import ctypes, ctypes.util, glob, io, math, os, random, struct, \
++    subprocess, sys, tempfile, wave
+ 
+ PTIME = 0.02
+ N = 1000
+@@ -435,7 +435,7 @@ def run_codec(tool, tmp, name):
      r = subprocess.run([tool] + (['--codec=' + codec] if codec else []) +
                         [pcap, wav], capture_output=True, text=True)
      if r.returncode:
@@ -202,7 +195,7 @@ index e89de1538..952c23bca 100755
              else 'FAIL: exit %d' % r.returncode
      w = wave.open(wav)
      rate, data = w.getframerate(), w.readframes(w.getnframes())
-@@ -442,7 +442,7 @@ def ck_no_rtp(tool, tmp):
+@@ -473,10 +473,35 @@ def ck_no_rtp(tool, tmp):
      write_pcap(pcap, [])
      r = subprocess.run([tool, pcap, os.path.join(tmp, 'no_rtp.wav')],
                         capture_output=True, text=True)
@@ -211,12 +204,10 @@ index e89de1538..952c23bca 100755
          else 'FAIL: exit %d' % r.returncode
  
  
-@@ -462,6 +462,24 @@ def ck_stdin(tool, tmp):
-     return 'ok' if same else 'FAIL: output differs from file input'
- 
- 
 +def ck_stdout(tool, tmp):
-+    """A WAV on a pipe has unknown lengths, a file the real ones."""
++    """Only the WAV goes to stdout, the messages go to stderr."""
++    if not os.path.exists('/dev/stdout'):
++        return 'skipped (no /dev/stdout)'
 +    pcap, wav = os.path.join(tmp, 'stdout.pcap'), \
 +                os.path.join(tmp, 'stdout.wav')
 +    write_pcap(pcap, stream(100))
@@ -224,13 +215,18 @@ index e89de1538..952c23bca 100755
 +    r = subprocess.run([tool, pcap, '/dev/stdout'], capture_output=True)
 +    if r.returncode:
 +        return 'FAIL: exit %d' % r.returncode
-+    f = open(wav, 'rb').read()
-+    lens = lambda w: struct.unpack('<I', w[4:8]) + struct.unpack('<I', w[40:44])
-+    if lens(f) != (len(f) - 8, len(f) - 44):
-+        return 'FAIL: file lengths %r' % (lens(f),)
-+    if lens(r.stdout) != (0xffffffff, 0xffffffff):
-+        return 'FAIL: pipe lengths %r' % (lens(r.stdout),)
-+    return 'ok' if r.stdout[44:] == f[44:] else 'FAIL: pipe data differs'
++    try:
++        with wave.open(io.BytesIO(r.stdout)) as w:
++            pipe = w.readframes(w.getnframes())
++    except (EOFError, wave.Error) as e:
++        return 'FAIL: stdout is not a WAV: %s' % e
++    with wave.open(wav) as w:
++        if pipe != w.readframes(w.getnframes()):
++            return 'FAIL: stdout differs from file output'
++    r = subprocess.run([tool, pcap, os.path.join(tmp, 'stdout.wv')],
++                       capture_output=True)
++    return 'ok' if r.returncode == 1 else \
++        'FAIL: exit %d for a non-WAV name' % r.returncode
 +
 +
  CHECKS = {k[3:]: v for k, v in globals().items() if k.startswith('ck_')}

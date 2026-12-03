@@ -1,17 +1,17 @@
-From a0de79e678cadf5b2f4f95cc315081ee526a24d1 Mon Sep 17 00:00:00 2001
+From 5dc9b48bf73062dff7979efdb54b27093add0d2c Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
 Date: Wed, 11 Dec 2024 14:18:14 +0200
-Subject: [PATCH 3/7] pcaputil: Accept payload type from 35 and up
+Subject: [PATCH 5/5] pcaputil: Accept payload type from 35 and up
 
 ---
  pjsip-apps/src/samples/pcaputil.c | 2 +-
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/pjsip-apps/src/samples/pcaputil.c b/pjsip-apps/src/samples/pcaputil.c
-index 4b5cb34d7..71dfd1c5e 100644
+index ef31d0448..8426f0dde 100644
 --- a/pjsip-apps/src/samples/pcaputil.c
 +++ b/pjsip-apps/src/samples/pcaputil.c
-@@ -637,7 +637,7 @@ static void pcap2wav(const struct args *args)
+@@ -647,7 +647,7 @@ static void pcap2wav(const struct args *args)
  
      /* Get codec info and param for the specified payload type */
      app.pt = pkt.rtp->pt;

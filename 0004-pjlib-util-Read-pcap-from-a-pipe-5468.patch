@@ -1,21 +1,17 @@
-From c395f9eecbad0ce83752baaa6fcf1e433c91d05c Mon Sep 17 00:00:00 2001
+From 0e597e77f568f7c9e2b61d88d7ad6bf2e7aed3d6 Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
-Date: Mon, 30 Nov 2026 12:29:18 +0200
-Subject: [PATCH 4/7] pjlib-util: Read pcap from a pipe
+Date: Wed, 2 Dec 2026 11:24:04 +0200
+Subject: [PATCH 4/5] pjlib-util: Read pcap from a pipe (#5468)
 
-Skipping an unwanted packet seeked, which fails with ESPIPE on a pipe,
-so pcaputil could not read a capture from stdin. Read the skipped
-bytes instead, and accept - as pcaputil INPUT for stdin.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- pjlib-util/src/pjlib-util/pcap.c  | 19 ++++++++++++-----
- pjsip-apps/src/samples/pcaputil.c |  6 ++++--
- tests/pcaputil/pcaputil_test.py   | 35 ++++++++++++++++++++++++-------
- 3 files changed, 46 insertions(+), 14 deletions(-)
+ pjlib-util/src/pjlib-util/pcap.c  | 32 ++++++++++++------
+ pjsip-apps/src/samples/pcaputil.c |  6 ++--
+ tests/pcaputil/pcaputil_test.py   | 54 +++++++++++++++++++++++++++----
+ 3 files changed, 74 insertions(+), 18 deletions(-)
 
 diff --git a/pjlib-util/src/pjlib-util/pcap.c b/pjlib-util/src/pjlib-util/pcap.c
-index 53805e6de..ca68c323f 100644
+index 53805e6de..2d7b119cd 100644
 --- a/pjlib-util/src/pjlib-util/pcap.c
 +++ b/pjlib-util/src/pjlib-util/pcap.c
 @@ -1,5 +1,5 @@
@@ -58,8 +54,35 @@ index 53805e6de..ca68c323f 100644
      return PJ_SUCCESS;
  }
  
+@@ -273,8 +282,7 @@ PJ_DEF(pj_status_t) pj_pcap_read_udp_with_timestamp(
+         rec_incl = tmp.rec.incl_len;
+ 
+         /* Record length is unvalidated file data, check it before parsing.
+-         * Too long is rejected rather than skipped, as seeking by such a
+-         * length may overflow pj_off_t.
++         * A record longer than libpcap allows means a corrupt file.
+          */
+         if (rec_incl > MAX_REC_LEN) {
+             TRACE_((file->obj_name, "Invalid record length %u", rec_incl));
+@@ -437,8 +445,14 @@ PJ_DEF(pj_status_t) pj_pcap_read_udp_with_timestamp(
+         /* Check that we've read all the packets */
+         //PJ_ASSERT_RETURN(sz_read == rec_incl, PJ_EBUG);
+ 
+-        /* Skip trailer */
+-        SKIP_PKT();
++        /* Skip trailer, a capture that ends inside it still has the
++         * packet.
++         */
++        if (rec_incl > sz_read) {
++            status = skip(file->fd, rec_incl - sz_read);
++            if (status != PJ_SUCCESS && status != PJ_EEOF)
++                return status;
++        }
+ 
+         return PJ_SUCCESS;
+     }
 diff --git a/pjsip-apps/src/samples/pcaputil.c b/pjsip-apps/src/samples/pcaputil.c
-index 71dfd1c5e..454b2b84a 100644
+index 0df3353c5..ef31d0448 100644
 --- a/pjsip-apps/src/samples/pcaputil.c
 +++ b/pjsip-apps/src/samples/pcaputil.c
 @@ -43,7 +43,8 @@ static const char *USAGE =
@@ -67,12 +90,12 @@ index 71dfd1c5e..454b2b84a 100644
  "  to audio device.\n"
  "\n"
 -"  INPUT  is the PCAP file name/path.\n"
-+"  INPUT  is the PCAP file name/path, or a pipe such as /dev/stdin, or\n"
-+"         \"-\" for stdin.\n"
++"  INPUT  is the PCAP file name/path, or \"-\" for stdin. Reading from a\n"
++"         pipe, such as /dev/stdin, is supported on POSIX only.\n"
  "  OUTPUT is the WAV/AVI file name/path to store the output, or set to \"-\",\n"
  "         to play the output to audio device. The program will decode\n"
  "         the RTP contents using codec that is available in PJMEDIA,\n"
-@@ -1033,7 +1034,8 @@ int main(int argc, char *argv[])
+@@ -1046,7 +1047,8 @@ int main(int argc, char *argv[])
          return 1;
      }
  
@@ -83,7 +106,7 @@ index 71dfd1c5e..454b2b84a 100644
  
      T( pj_init() );
 diff --git a/tests/pcaputil/pcaputil_test.py b/tests/pcaputil/pcaputil_test.py
-index 66e284360..e89de1538 100755
+index 421b2e2b0..d97bfa46b 100755
 --- a/tests/pcaputil/pcaputil_test.py
 +++ b/tests/pcaputil/pcaputil_test.py
 @@ -43,17 +43,22 @@ def frame_id(samples):
@@ -101,7 +124,7 @@ index 66e284360..e89de1538 100755
 -                   b''.join(payload(fid + k) for k in range(n[0] if n else 1)))
 -            udp = struct.pack('>HHHH', 4000, 4002, 8 + len(rtp), 0) + rtp
 +            if fid is None:
-+                proto, udp = 1, b'\0' * 500
++                proto, udp = 1, b'\0' * 1500
 +            else:
 +                rtp = struct.pack('>BBHII', 0x80, (m << 7) | pt,
 +                                  seq & 0xffff, ts & 0xffffffff, ssrc) + \
@@ -116,12 +139,14 @@ index 66e284360..e89de1538 100755
              pkt = b'\0' * 12 + b'\x08\x00' + ip + udp
              us = int(round(t * 1e6)) + 1700000000 * 1000000
              f.write(struct.pack('<IIII', us // 1000000, us % 1000000,
-@@ -441,6 +446,22 @@ def ck_no_rtp(tool, tmp):
-         else 'FAIL: exit %d' % r.returncode
+@@ -468,6 +473,41 @@ def run_codec(tool, tmp, name):
  
  
+ # Other checks, each returns its result line
 +def ck_stdin(tool, tmp):
 +    """A pipe reads like the file, also past skipped packets."""
++    if os.name == 'nt':
++        return 'skipped (POSIX only)'
 +    pcap = os.path.join(tmp, 'stdin.pcap')
 +    wav = [os.path.join(tmp, 'stdin%d.wav' % i) for i in range(2)]
 +    write_pcap(pcap, stream(100) + [[1.001 + i * PTIME, 0, 0, 0, 0, None]
@@ -132,13 +157,30 @@ index 66e284360..e89de1538 100755
 +                           capture_output=True)
 +    if r.returncode:
 +        return 'FAIL: exit %d' % r.returncode
-+    same = open(wav[0], 'rb').read() == open(wav[1], 'rb').read()
-+    return 'ok' if same else 'FAIL: output differs from file input'
++    out = []
++    for w in wav:
++        with open(w, 'rb') as f:
++            out.append(f.read())
++    return 'ok' if out[0] == out[1] else 'FAIL: output differs from file input'
 +
 +
- CHECKS = {k[3:]: v for k, v in globals().items() if k.startswith('ck_')}
- 
- 
++def ck_cut_trailer(tool, tmp):
++    """A capture cut inside the last record's trailer keeps that packet."""
++    pcap = os.path.join(tmp, 'cut.pcap')
++    write_pcap(pcap, stream(1))
++    with open(pcap, 'r+b') as f:
++        f.seek(24 + 8)
++        incl = struct.unpack('<I', f.read(4))[0]
++        f.seek(24 + 8)
++        f.write(struct.pack('<I', incl + 4))
++    r = subprocess.run([tool, pcap, os.path.join(tmp, 'cut.wav')],
++                       capture_output=True)
++    return 'ok' if r.returncode == 0 else 'FAIL: exit %d' % r.returncode
++
++
+ def ck_no_rtp(tool, tmp):
+     pcap = os.path.join(tmp, 'no_rtp.pcap')
+     write_pcap(pcap, [])
 -- 
 2.53.0
 

@@ -1,0 +1,255 @@
+From 22df004244e0dfc17b30c2e9969b8cc11a49fbae Mon Sep 17 00:00:00 2001
+From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
+Date: Wed, 2 Dec 2026 11:17:34 +0200
+Subject: [PATCH 2/5] pjmedia: Write a valid WAV header to a pipe (#5470)
+
+---
+ pjmedia/include/pjmedia/wav_port.h |  4 +++-
+ pjmedia/src/pjmedia/wav_player.c   |  8 +++----
+ pjmedia/src/pjmedia/wav_playlist.c | 19 +++++++++-------
+ pjmedia/src/pjmedia/wav_writer.c   | 30 +++++++++++++------------
+ tests/pcaputil/pcaputil_test.py    | 36 ++++++++++++++++++++++++++++++
+ 5 files changed, 70 insertions(+), 27 deletions(-)
+
+diff --git a/pjmedia/include/pjmedia/wav_port.h b/pjmedia/include/pjmedia/wav_port.h
+index 08889b572..e72145e78 100644
+--- a/pjmedia/include/pjmedia/wav_port.h
++++ b/pjmedia/include/pjmedia/wav_port.h
+@@ -1,5 +1,5 @@
+ /* 
+- * Copyright (C) 2008-2011 Teluu Inc. (http://www.teluu.com)
++ * Copyright (C) 2008-2026 Teluu Inc. (http://www.teluu.com)
+  * Copyright (C) 2003-2008 Benny Prijono <benny@prijono.org>
+  *
+  * This program is free software; you can redistribute it and/or modify
+@@ -263,6 +263,8 @@ enum pjmedia_file_writer_option
+  * Create a media port to record streams to a WAV file. Note that the port
+  * must be closed properly (with #pjmedia_port_destroy()) so that the WAV
+  * header can be filled with correct values (such as the file length).
++ * Until then, or if the file is not seekable (such as a pipe), the
++ * length fields are 0xFFFFFFFF (unknown length).
+  * WAV writer port supports for writing audio in uncompressed 16 bit PCM format
+  * or compressed G.711 U-law/A-law format, this needs to be specified in 
+  * \a flags param.
+diff --git a/pjmedia/src/pjmedia/wav_player.c b/pjmedia/src/pjmedia/wav_player.c
+index 1686e4e16..1f48f87ff 100644
+--- a/pjmedia/src/pjmedia/wav_player.c
++++ b/pjmedia/src/pjmedia/wav_player.c
+@@ -1,5 +1,5 @@
+ /* 
+- * Copyright (C) 2008-2011 Teluu Inc. (http://www.teluu.com)
++ * Copyright (C) 2008-2026 Teluu Inc. (http://www.teluu.com)
+  * Copyright (C) 2003-2008 Benny Prijono <benny@prijono.org>
+  *
+  * This program is free software; you can redistribute it and/or modify
+@@ -133,7 +133,7 @@ static pj_status_t fill_buffer(struct file_reader_port *fport)
+             return PJ_ECANCELLED;
+         }
+ 
+-        if (size > (pj_ssize_t)fport->data_left) {
++        if ((pj_uint32_t)size > fport->data_left) {
+             /* We passed the end of the data chunk,
+              * only count the portion read from the data chunk.
+              */
+@@ -456,8 +456,6 @@ PJ_DEF(pj_status_t) pjmedia_wav_player_port_create( pj_pool_t *pool_,
+     /* Current file position now points to start of data */
+     status = pj_file_getpos(fport->fd, &pos);
+     fport->start_data = (unsigned)pos;
+-    fport->data_len = wave_hdr.data_hdr.len;
+-    fport->data_left = wave_hdr.data_hdr.len;
+ 
+     /* Validate length. */
+     if (wave_hdr.data_hdr.len > fport->fsize - fport->start_data) {
+@@ -469,6 +467,8 @@ PJ_DEF(pj_status_t) pjmedia_wav_player_port_create( pj_pool_t *pool_,
+         // pj_file_close(fport->fd);
+         // return PJMEDIA_EWAVEUNSUPP;
+     }
++    fport->data_len = wave_hdr.data_hdr.len;
++    fport->data_left = wave_hdr.data_hdr.len;
+     if (wave_hdr.data_hdr.len < ptime * wave_hdr.fmt_hdr.sample_rate *
+                                 wave_hdr.fmt_hdr.nchan / 1000)
+     {
+diff --git a/pjmedia/src/pjmedia/wav_playlist.c b/pjmedia/src/pjmedia/wav_playlist.c
+index 965e4fbbd..d1963318a 100644
+--- a/pjmedia/src/pjmedia/wav_playlist.c
++++ b/pjmedia/src/pjmedia/wav_playlist.c
+@@ -1,5 +1,5 @@
+ /* 
+- * Copyright (C) 2008-2011 Teluu Inc. (http://www.teluu.com)
++ * Copyright (C) 2008-2026 Teluu Inc. (http://www.teluu.com)
+  * Copyright (C) 2003-2008 Benny Prijono <benny@prijono.org>
+  *
+  * Original author:
+@@ -151,7 +151,7 @@ static pj_status_t file_fill_buffer(struct playlist_port *fport)
+             return PJ_ECANCELLED;
+         }
+ 
+-        if (size > (pj_ssize_t)fport->data_left_list[current_file]) {
++        if ((pj_uint32_t)size > fport->data_left_list[current_file]) {
+             /* We passed the end of the data chunk,
+              * only count the portion read from the data chunk.
+              */
+@@ -582,16 +582,19 @@ PJ_DEF(pj_status_t) pjmedia_wav_playlist_create(pj_pool_t *pool_,
+         /* Current file position now points to start of data */
+         status = pj_file_getpos(fport->fd_list[index], &pos);
+         fport->start_data_list[index] = (unsigned)pos;
+-        fport->data_len_list[index] = wavehdr.data_hdr.len;
+-        fport->data_left_list[index] = wavehdr.data_hdr.len;
+-        
+-        /* Validate length. */
++
++        /* Validate length. Play whatever data is there if the actual
++         * length is shorter than declared, as wav_player.c does.
++         */
+         if (wavehdr.data_hdr.len > fport->fsize_list[index] - 
+                                        fport->start_data_list[index]) 
+         {
+-            status = PJMEDIA_EWAVEUNSUPP;
+-            goto on_error;
++            wavehdr.data_hdr.len = (pj_uint32_t)
++                                   (fport->fsize_list[index] -
++                                    fport->start_data_list[index]);
+         }
++        fport->data_len_list[index] = wavehdr.data_hdr.len;
++        fport->data_left_list[index] = wavehdr.data_hdr.len;
+         if (wavehdr.data_hdr.len < ptime * wavehdr.fmt_hdr.sample_rate *
+                                     wavehdr.fmt_hdr.nchan / 1000)
+         {
+diff --git a/pjmedia/src/pjmedia/wav_writer.c b/pjmedia/src/pjmedia/wav_writer.c
+index fefc2baf5..ba1047332 100644
+--- a/pjmedia/src/pjmedia/wav_writer.c
++++ b/pjmedia/src/pjmedia/wav_writer.c
+@@ -1,5 +1,5 @@
+ /* 
+- * Copyright (C) 2008-2011 Teluu Inc. (http://www.teluu.com)
++ * Copyright (C) 2008-2026 Teluu Inc. (http://www.teluu.com)
+  * Copyright (C) 2003-2008 Benny Prijono <benny@prijono.org>
+  *
+  * This program is free software; you can redistribute it and/or modify
+@@ -30,6 +30,7 @@
+ 
+ #define THIS_FILE           "wav_writer.c"
+ #define SIGNATURE           PJMEDIA_SIG_PORT_WAV_WRITER
++#define UNKNOWN_LEN         0xFFFFFFFF
+ 
+ 
+ struct file_port
+@@ -133,7 +134,8 @@ PJ_DEF(pj_status_t) pjmedia_wav_writer_port_create(  pj_pool_t *pool_,
+     /* Initialize WAVE header */
+     pj_bzero(&wave_hdr, sizeof(pjmedia_wave_hdr));
+     wave_hdr.riff_hdr.riff = PJMEDIA_RIFF_TAG;
+-    wave_hdr.riff_hdr.file_len = 0; /* will be filled later */
++    /* Lengths are unknown until closed, and stay so on a pipe */
++    wave_hdr.riff_hdr.file_len = UNKNOWN_LEN;
+     wave_hdr.riff_hdr.wave = PJMEDIA_WAVE_TAG;
+ 
+     wave_hdr.fmt_hdr.fmt = PJMEDIA_FMT_TAG;
+@@ -149,7 +151,7 @@ PJ_DEF(pj_status_t) pjmedia_wav_writer_port_create(  pj_pool_t *pool_,
+                                        (fport->bytes_per_sample * 8);
+ 
+     wave_hdr.data_hdr.data = PJMEDIA_DATA_TAG;
+-    wave_hdr.data_hdr.len = 0;      /* will be filled later */
++    wave_hdr.data_hdr.len = UNKNOWN_LEN;
+ 
+ 
+     /* Convert WAVE header from host byte order to little endian
+@@ -161,7 +163,7 @@ PJ_DEF(pj_status_t) pjmedia_wav_writer_port_create(  pj_pool_t *pool_,
+     /* Write WAVE header */
+     if (fport->fmt_tag != PJMEDIA_WAVE_FMT_TAG_PCM) {
+         pjmedia_wave_subchunk fact_chunk;
+-        pj_uint32_t tmp = 0;
++        pj_uint32_t tmp = UNKNOWN_LEN;
+ 
+         fact_chunk.id = PJMEDIA_FACT_TAG;
+         fact_chunk.len = 4;
+@@ -495,10 +497,9 @@ static pj_status_t file_on_destroy(pjmedia_port *this_port)
+     if (fport->writepos != fport->buf) 
+         flush_buffer(fport);
+ 
+-    /* Get file size. */
+-    status = pj_file_getpos(fport->fd, &file_size);
+-    if (status != PJ_SUCCESS) {
+-        pj_file_close(fport->fd);
++    /* Get file size, or keep the unknown lengths when not seekable */
++    if (pj_file_getpos(fport->fd, &file_size) != PJ_SUCCESS) {
++        status = pj_file_close(fport->fd);
+         goto on_return;
+     }
+ 
+@@ -506,6 +507,12 @@ static pj_status_t file_on_destroy(pjmedia_port *this_port)
+     wave_file_len = (pj_uint32_t)(file_size - 8);
+     wave_data_len = (pj_uint32_t)(file_size - sizeof(pjmedia_wave_hdr));
+ 
++    /* Adjust wave_data_len & data_len_pos since there is FACT chunk */
++    if (fport->fmt_tag != PJMEDIA_WAVE_FMT_TAG_PCM) {
++        wave_data_len -= 12;
++        data_len_pos += 12;
++    }
++
+ #if defined(PJ_IS_BIG_ENDIAN) && PJ_IS_BIG_ENDIAN!=0
+     wave_file_len = pj_swap32(wave_file_len);
+     wave_data_len = pj_swap32(wave_data_len);
+@@ -529,12 +536,7 @@ static pj_status_t file_on_destroy(pjmedia_port *this_port)
+     /* Write samples_len in FACT chunk */
+     if (fport->fmt_tag != PJMEDIA_WAVE_FMT_TAG_PCM) {
+         enum { SAMPLES_LEN_POS = 44};
+-        pj_uint32_t wav_samples_len;
+-
+-        /* Adjust wave_data_len & data_len_pos since there is FACT chunk */
+-        wave_data_len -= 12;
+-        data_len_pos += 12;
+-        wav_samples_len = wave_data_len;
++        pj_uint32_t wav_samples_len = wave_data_len;
+ 
+         /* Seek to samples_len field. */
+         status = pj_file_setpos(fport->fd, SAMPLES_LEN_POS, PJ_SEEK_SET);
+diff --git a/tests/pcaputil/pcaputil_test.py b/tests/pcaputil/pcaputil_test.py
+index 66e284360..c63daf594 100755
+--- a/tests/pcaputil/pcaputil_test.py
++++ b/tests/pcaputil/pcaputil_test.py
+@@ -377,6 +377,42 @@ def opus_encoder(silk):
+     return encode
+ 
+ 
++def ck_fifo(tool, tmp):
++    """A WAV on a pipe has unknown lengths, a file the real ones."""
++    if not hasattr(os, 'mkfifo'):
++        return 'skipped (no FIFO)'
++    pcap, wav, fifo = [os.path.join(tmp, 'fifo' + e)
++                       for e in ('.pcap', '.wav', '_out.wav')]
++    write_pcap(pcap, stream(100))
++    subprocess.run([tool, pcap, wav], check=True, capture_output=True)
++    os.mkfifo(fifo)
++    # Non-blocking, so that a pcaputil that never opens the FIFO fails
++    # the check instead of hanging it
++    pipe = b''
++    with os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), 'rb') as f:
++        p = subprocess.Popen([tool, pcap, fifo], stdout=subprocess.DEVNULL,
++                             stderr=subprocess.DEVNULL)
++        while True:
++            done = p.poll() is not None
++            pipe += f.read() or b''
++            if done:
++                break
++            try:
++                p.wait(0.01)
++            except subprocess.TimeoutExpired:
++                pass
++    if p.returncode:
++        return 'FAIL: exit %d' % p.returncode
++    with open(wav, 'rb') as f:
++        data = f.read()
++    lens = lambda w: struct.unpack('<II', w[4:8] + w[40:44])
++    if lens(data) != (len(data) - 8, len(data) - 44):
++        return 'FAIL: file lengths %r' % (lens(data),)
++    if lens(pipe) != (0xffffffff, 0xffffffff):
++        return 'FAIL: pipe lengths %r' % (lens(pipe),)
++    return 'ok' if pipe[44:] == data[44:] else 'FAIL: pipe data differs'
++
++
+ def run_codec(tool, tmp, name):
+     pt, codec, segments, *silk = CODECS[name]
+     if codec:
+-- 
+2.53.0
+

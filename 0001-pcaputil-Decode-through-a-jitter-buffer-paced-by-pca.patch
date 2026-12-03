@@ -1,39 +1,31 @@
-From c63aefa2343d52c98cdd2a95389a5c50fa713548 Mon Sep 17 00:00:00 2001
+From 6fcbe2cc33d11552765df03c07347a4fad9395a7 Mon Sep 17 00:00:00 2001
 From: Orgad Shaneh <orgad.shaneh@audiocodes.com>
-Date: Wed, 25 Nov 2026 16:40:43 +0200
-Subject: [PATCH 2/7] pcaputil: Decode through a jitter buffer paced by pcap
- time
+Date: Tue, 1 Dec 2026 13:00:36 +0200
+Subject: [PATCH 1/5] pcaputil: Decode through a jitter buffer paced by pcap
+ time (#5456)
 
-Feed packets to a pjmedia jitter buffer in capture order, indexed by
-RTP timestamp like stream.c, and pull one frame per ptime of pcap
-wall-clock time. This handles reordering, duplicates, loss, jitter
-and ptime changes, and fills pauses with the real elapsed time,
-whether RTP timestamps understate the pause (hold) or jump without
-one. When capture time does not advance, frames are played out as the
-buffer fills, which falls back to RTP timestamps.
-
-A pause longer than 30s is now filled when the RTP timestamps show at
-least half of it and the stream does not restart (seq jump or new SSRC)
-across it, which keeps a 30.5s hold in the same stream but skips a
-capture clock step. Before a gap longer than the buffer delay, buffered
-frames are played out, so a short talkspurt is neither held back nor
-lost at end of file.
-
-Exit with an error instead of crashing when the capture has no RTP
-packet.
-
-Add tests/pcaputil/pcaputil_test.py, which checks these cases on
-synthetic streams, and run it in CI.
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- pjsip-apps/src/samples/pcaputil.c | 403 +++++++++++++++++++-----
+ .github/workflows/ci-linux.yml    |   2 +
+ pjsip-apps/src/samples/pcaputil.c | 411 ++++++++++++++++++++-----
  tests/pcaputil/pcaputil_test.py   | 493 ++++++++++++++++++++++++++++++
- 2 files changed, 827 insertions(+), 69 deletions(-)
+ 3 files changed, 833 insertions(+), 73 deletions(-)
  create mode 100755 tests/pcaputil/pcaputil_test.py
 
+diff --git a/.github/workflows/ci-linux.yml b/.github/workflows/ci-linux.yml
+index fb3b23d5d..1cc8c38a5 100644
+--- a/.github/workflows/ci-linux.yml
++++ b/.github/workflows/ci-linux.yml
+@@ -105,6 +105,8 @@ jobs:
+         fi
+     - name: make
+       run: $MAKE_FAST
++    - name: pcaputil test
++      run: python3 tests/pcaputil/pcaputil_test.py
+     - name: get SSL info
+       run: pjlib/bin/pjlib-test-`make infotarget` --config --list | grep SSL
+     - name: verify oepnssl is used
 diff --git a/pjsip-apps/src/samples/pcaputil.c b/pjsip-apps/src/samples/pcaputil.c
-index 1a40e7242..4b5cb34d7 100644
+index 49c07084e..4b5cb34d7 100644
 --- a/pjsip-apps/src/samples/pcaputil.c
 +++ b/pjsip-apps/src/samples/pcaputil.c
 @@ -1,5 +1,5 @@
@@ -167,7 +159,7 @@ index 1a40e7242..4b5cb34d7 100644
  
          /* We have good packet */
          break;
-@@ -317,14 +374,232 @@ static pj_status_t play_cb(void *user_data, pjmedia_frame *f)
+@@ -317,23 +374,242 @@ static pj_status_t play_cb(void *user_data, pjmedia_frame *f)
          return PJ_SUCCESS;
      }
  
@@ -402,7 +394,10 @@ index 1a40e7242..4b5cb34d7 100644
  static void pcap2wav(const struct args *args)
  {
      const pj_str_t WAV = {".wav", 4};
-@@ -334,6 +609,7 @@ static void pcap2wav(const struct args *args)
+-    struct rtp_packet pkt0;
++    struct rtp_packet pkt;
+ 
+     pjmedia_codec_mgr *cmgr;
      const pjmedia_codec_info *ci;
      pjmedia_codec_param param;
      unsigned samples_per_frame;
@@ -410,6 +405,24 @@ index 1a40e7242..4b5cb34d7 100644
      pj_status_t status;
  
      /* Initialize all codecs */
+@@ -355,14 +631,14 @@ static void pcap2wav(const struct args *args)
+ #endif
+ 
+     /* Read first packet */
+-    read_rtp(&pkt0, PJ_FALSE);
++    read_rtp(&pkt, PJ_FALSE);
+ 
+     cmgr = pjmedia_endpt_get_codec_mgr(app.mept);
+ 
+     /* Get codec info and param for the specified payload type */
+-    app.pt = pkt0.rtp->pt;
++    app.pt = pkt.rtp->pt;
+     if (app.pt < 96) {
+-        T( pjmedia_codec_mgr_get_codec_info(cmgr, pkt0.rtp->pt, &ci) );
++        T( pjmedia_codec_mgr_get_codec_info(cmgr, pkt.rtp->pt, &ci) );
+     } else {
+         unsigned cnt = 2;
+         const pjmedia_codec_info *info[2];
 @@ -385,6 +661,7 @@ static void pcap2wav(const struct args *args)
  
      /* Init audio device or WAV file */
@@ -436,14 +449,14 @@ index 1a40e7242..4b5cb34d7 100644
 -        pjmedia_frame frames[16], pcm_frame;
 -        short pcm[PJMEDIA_MAX_MTU];
 -        unsigned i, frame_cnt;
--        long samples_cnt, ts_gap_samples;
+-        long samples_cnt, ts_gap;
 -
 -        pj_assert(sizeof(pcm) >= samples_per_frame);
 -
 -        /* Parse first packet */
 -        frame_cnt = PJ_ARRAY_SIZE(frames);
--        T( pjmedia_codec_parse(app.codec, pkt.payload, pkt.payload_len,
--                                &pkt.packet_ts, &frame_cnt, frames) );
+-        T( pjmedia_codec_parse(app.codec, pkt0.payload, pkt0.payload_len,
+-                                &pkt0.packet_ts, &frame_cnt, frames) );
 -
 -        /* Decode and write to WAV file */
 -        samples_cnt = 0;
@@ -478,13 +491,13 @@ index 1a40e7242..4b5cb34d7 100644
 +        app.g722_check = PJ_TRUE;
 +    }
  
--        /* Fill in the gap (if any) between pkt and pkt1 */
--        ts_gap_samples = pkt1.rtp_ts - pkt.rtp_ts - samples_cnt;
+-        /* Fill in the gap (if any) between pkt0 and pkt1 */
+-        ts_gap = pkt1.rtp_ts - pkt0.rtp_ts - samples_cnt;
 +    /* No PLC until the first decoded frame, then at most 240ms */
 +    app.plc_cnt = (unsigned)-1;
  
--        if (ts_gap_samples <= (long)param.info.clock_rate * GAP_IGNORE_SECONDS) { /* Ignore gap >30s */
--            while (ts_gap_samples >= (long)samples_per_frame) {
+-        if (ts_gap <= (long)param.info.clock_rate * GAP_IGNORE_SECONDS) { /* Ignore gap >30s */
+-            while (ts_gap >= (long)samples_per_frame) {
 -                pcm_frame.buf = pcm;
 -                pcm_frame.size = samples_per_frame * 2;
 +    /* Feed packets to the jitter buffer in pcap wall-clock order and pull
@@ -511,7 +524,7 @@ index 1a40e7242..4b5cb34d7 100644
 -                if (app.aud_strm) {
 -                    T( wait_play(&pcm_frame) );
 -                }
--                ts_gap_samples -= samples_per_frame;
+-                ts_gap -= samples_per_frame;
 +        /* No packet can join the buffered frames in time: play them out
 +         * instead of waiting for the next talkspurt to end prefetching.
 +         */
@@ -534,9 +547,9 @@ index 1a40e7242..4b5cb34d7 100644
          }
  
 -        /* Next */
--        pkt = pkt1;
--        pkt.rtp = (pjmedia_rtp_hdr*)pkt.buffer;
--        pkt.payload = pkt.buffer + (pkt1.payload - pkt1.buffer);
+-        pkt0 = pkt1;
+-        pkt0.rtp = (pjmedia_rtp_hdr*)pkt0.buffer;
+-        pkt0.payload = pkt0.buffer + (pkt1.payload - pkt1.buffer);
 +        jb_pull_until(pkt.packet_ts.u64);
      }
 +    jb_flush();
